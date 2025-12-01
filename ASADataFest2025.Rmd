@@ -1,0 +1,412 @@
+---
+title: "ASA DataFest 2025 at UCLA"
+author: "Vivian Yee"
+date: "2025-04-26"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
+library(stringr)
+library(forcats)
+library(scales)    
+library(viridis)
+```
+
+```{r}
+leases <- read.csv("Leases.csv")
+unemployment <- read.csv("Unemployment.csv")
+price_availability <- read.csv("Price and Availability Data.csv")
+major_market <- read.csv("Major Market Occupancy Data-revised.csv")
+```
+
+```{r}
+# internal industry - seeing if they down graded their square footage post covid 
+
+# Extract year and compute average SF per industry/year
+industry_trends <- leases %>%
+  group_by(internal_industry, year) %>%
+  summarize(
+    avg_sf = mean(leasedSF, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Calculate overall change from first to last year per industry
+industry_changes <- industry_trends %>%
+  group_by(internal_industry) %>%
+  summarize(
+    first_year = min(year),
+    last_year = max(year),
+    sf_start = avg_sf[year == first_year],
+    sf_end = avg_sf[year == last_year],
+    abs_change = sf_end - sf_start,
+    pct_change = (sf_end / sf_start - 1) * 100,
+    .groups = "drop"
+  )
+
+# See which industries downgraded (pct_change < 0)
+downgraded_industries <- industry_changes %>%
+  filter(pct_change < 0)
+
+print(downgraded_industries)
+
+ggplot(industry_trends, aes(x = year, y = avg_sf, color = internal_industry)) +
+  geom_line() +
+  geom_point() +
+  labs(
+    title = "Average Leased SF by Industry Over Time",
+    x = "Year",
+    y = "Average Leased SF"
+  ) +
+  theme_minimal()
+```
+
+
+```{r}
+merged_df <- leases %>% rename(
+    month = monthsigned
+  ) %>%
+  full_join(unemployment, by = c("year", "quarter", "month", "state")) %>%
+  full_join(price_availability, by = c("market", "year", "quarter", "direct_overall_rent", "direct_internal_class_rent", "RBA", "available_space", "availability_proportion", "internal_class_rent", "overall_rent", "direct_available_space", "direct_availability_proportion", "sublet_available_space", "sublet_availability_proportion", "sublet_internal_class_rent", "sublet_overall_rent", "leasing", "internal_class")) %>%
+  full_join(major_market, by = c("market", "year", "quarter"))
+
+#write_csv(merged_df, file = "merged_df.csv")
+```
+
+```{r}
+clean_data <- merged_df %>% filter(internal_industry != 'TBD', internal_industry != 'NA')
+
+top_10 <- clean_data %>%
+  group_by(internal_industry) %>%
+  summarise(count = n(), .groups="drop") %>%
+  arrange(desc(count)) %>%
+  slice_head(n = 10) 
+
+industry_trends <- merged_df %>%
+  group_by(internal_industry, year) %>%
+  summarize(avg_sf = mean(leasedSF, na.rm = TRUE), .groups="drop")
+
+industry_trends_top10 <- industry_trends %>%
+  filter(internal_industry %in% top_10$internal_industry)
+
+# the top-10 industries:
+ggplot(industry_trends_top10, aes(x = year, y = avg_sf, color = internal_industry)) +
+  geom_line() +
+  geom_point() +
+  labs(
+    title = "Average Leased SF Over Time for Top 10 Industries",
+    x = "Year",
+    y = "Average Leased SF"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+txn_summary <- merged_df %>%
+  count(internal_industry, transaction_type, name = "txns")
+
+# 1b) Proportions _within_ each industry
+txn_summary %>%
+  group_by(internal_industry) %>%
+  mutate(
+    pct = txns / sum(txns)
+  ) %>%
+  arrange(internal_industry, desc(pct))
+
+txn_wide <- txn_summary %>%
+  pivot_wider(
+    names_from = transaction_type,
+    values_from = txns,
+    values_fill = 0
+  )
+txn_wide
+```
+
+Perhaps expansions are larger SF‐wise, relocations smaller:
+```{r}
+# Compare size of details across transaction types
+size_by_type <- merged_df %>%
+  group_by(transaction_type) %>%
+  summarize(
+    avg_sf = mean(leasedSF, na.rm = TRUE),
+    median_sf = median(leasedSF, na.rm = TRUE),
+    count = n(),
+    .groups = "drop"
+  )
+size_by_type
+```
+
+```{r}
+size_by_ind_type_per_year <- merged_df %>% 
+  filter(internal_industry == 'Financial Services and Insurance') %>%
+  group_by(market, year, quarter, transaction_type) %>%
+  summarize(avg_sf = sum(leasedSF, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    year_quarter = paste0(year, quarter)
+  ) %>%
+  mutate(year_quarter = factor(year_quarter, 
+                               levels = unique(year_quarter)))
+
+
+ggplot(size_by_ind_type_per_year, aes(x = year_quarter, y = avg_sf, color = transaction_type, group = transaction_type)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ market) +
+  theme_minimal() +
+  labs(
+    title = "Total Leased SF Over Time\nFinancial Services & Insurance by Region",
+    x = "Date",
+    y = "Total Leased SF",
+    color = "Transaction Type"
+  ) +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+```
+
+```{r}
+tech_size_by_ind_type_per_year <- merged_df %>% 
+  filter(internal_industry == 'Technology, Advertising, Media, and Information') %>%
+  group_by(market, year, quarter, transaction_type) %>%
+  summarize(avg_sf = sum(leasedSF, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    year_quarter = paste0(year, quarter)
+  ) %>%
+  mutate(year_quarter = factor(year_quarter, 
+                               levels = unique(year_quarter)))
+
+ggplot(tech_size_by_ind_type_per_year, aes(x = year_quarter, y = avg_sf, color = transaction_type, group = transaction_type)) + geom_line() + geom_point() + facet_wrap(~ market) + theme_minimal() + labs(
+    title = "Total Leased SF Over Time\nTechnology, Advertising, Media, and Information",
+    x = "Date",
+    y = "Total Leased SF",
+    color = "Transaction Type"
+  ) + theme(
+    axis.text.x = element_text(
+      angle = 45, 
+      hjust = 1
+    )
+  )
+```
+
+```{r}
+business_size_by_ind_type_per_year <- merged_df %>% 
+  filter(internal_industry == 'Business, Professional, and Consulting Services (except Financial and Legal) - Including Accounting') %>%
+  group_by(market, year, quarter, transaction_type) %>%
+  summarize(avg_sf = sum(leasedSF, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    year_quarter = paste0(year, quarter)
+  ) %>%
+  mutate(year_quarter = factor(year_quarter, 
+                               levels = unique(year_quarter)))
+
+
+ggplot(business_size_by_ind_type_per_year, aes(x = year_quarter, y = avg_sf, color = transaction_type, group = transaction_type)) + geom_line() + geom_point() + facet_wrap(~ market) + theme_minimal() + labs(
+    title = "Business, Professional, and Consulting Services (except Financial and Legal) - Including Accounting",
+    x = "Date",
+    y = "Total Leased SF",
+    color = "Transaction Type"
+  ) + theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+```
+
+
+```{r}
+new_healthcare <- leases %>%
+  mutate(
+    is_healthcare = case_when(
+      # detect any “healthcare”, “health”, or “medical” in the company name
+      is.na(internal_industry) & str_detect(company_name, regex("healthcare|health|medical", ignore_case = TRUE)) ~ "Healthcare",
+      # or if they’re already tagged Healthcare in internal_industry
+      internal_industry == "Healthcare"                                                    ~ "Healthcare",
+      TRUE                                                                                 ~ NA_character_
+    ),
+    # override internal_industry when flagged
+    internal_industry = if_else(
+      # only overwrite when industry is NA AND we flagged it as healthcare
+      is.na(internal_industry) & is_healthcare == "Healthcare",
+      "Healthcare",
+      internal_industry
+    )
+  )
+
+# write_csv(new_healthcare, "leases_updated.csv")
+
+health_df <- new_healthcare %>%
+  filter(is_healthcare == "Healthcare")
+health_df
+
+not_health <- new_healthcare %>% 
+  filter(!is.na(internal_industry) & internal_industry != "Healthcare") %>%
+  pull(internal_industry) %>%    
+  unique()                     
+
+health_df_filtered <- new_healthcare %>%
+  filter(!internal_industry %in% not_health)
+health_df_filtered
+
+sum(!is.na(new_healthcare$is_healthcare))
+
+# write.csv(health_df_filtered, "healthcare_df_filtered2.csv")
+
+df_abbr <- health_df_filtered %>%
+  group_by(state) %>%
+  summarise(
+    total_leasedSF = sum(leasedSF, na.rm = TRUE),
+    .groups = "drop"
+  ) %>% arrange(desc(total_leasedSF))
+
+setdiff(df_abbr$state, df_joined$state)
+df_abbr$state
+df_joined$state
+
+df_full <- read.csv("state_population_over64.csv")
+df_full2 <- df_full %>%
+  mutate(
+    state = case_when(
+      State == "District of Columbia" ~ "DC",
+      TRUE ~ state.abb[ match(State, state.name) ]
+    )
+  )
+
+df_joined <- df_full2 %>%
+  inner_join(df_abbr, by = "state") 
+
+df_joined <- df_joined %>% mutate(leasedSF_per_cap = total_leasedSF / pop2020)
+df_joined <- df_joined %>% mutate(opp_score = Percent_Change / leasedSF_per_cap) %>% arrange(desc(opp_score))
+
+# write_csv(df_joined, "healthcare_opp.csv")
+
+df_joined %>%
+  filter(state != "SC") %>% 
+  mutate(state = fct_reorder(state, opp_score, .desc = FALSE)) %>%
+  ggplot(aes(x = state, y = opp_score, fill = opp_score)) +
+    geom_col(width = 0.7) +
+    scale_fill_gradient(
+      low  = "#E3F2FD",
+      high = "#0D47A1",
+      name = "Opportunity\nScore"
+    ) +
+    coord_flip(expand = FALSE) +
+    scale_y_continuous(
+      labels = comma,
+      expand = expansion(add = c(0, max(df_joined$opp_score) * 0.1))
+    ) +
+    labs(
+      title = "Healthcare Opportunity by State",
+      subtitle = "Opportunity = High Demand in Healthcare & Low Current Leasing Activity",
+      x = "State",
+      y = "Opportunity Score",
+    ) +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(size = 12, face = "bold", margin = margin(b = 5), hjust = 0.5),
+      plot.subtitle = element_text(size = 10, margin = margin(b = 15), hjust = 0.5),
+      axis.text.y = element_text(size = 9, face = "bold", color = "#333333"),
+      axis.text.x = element_text(size = 9),
+      axis.title.x = element_text(size = 8),
+      axis.title.y = element_text(size = 8),
+      panel.grid.major.y = element_blank(),
+      panel.grid.minor = element_blank(),
+      plot.background = element_rect(fill = "white", color = NA),
+      plot.margin = margin(t = 10, r = 30, b = 10, l = 10),
+      legend.title = element_text(size = 9, face = "bold")
+    )
+```
+
+
+```{r}
+stat_df <- merged_df %>% 
+  filter(internal_industry %in% top_10$internal_industry) %>%
+  group_by(internal_industry, transaction_type) %>%
+  summarize(
+    avg_sf = mean(leasedSF, na.rm = TRUE),
+    sd_sf  = sd(leasedSF,   na.rm = TRUE),
+    n      = n(),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    se_sf = sd_sf / sqrt(n)
+  ) %>%
+  group_by(internal_industry) %>%
+  mutate(overall_avg = mean(avg_sf)) %>%
+  ungroup() %>%
+  mutate(
+    internal_industry = fct_reorder(internal_industry, overall_avg)
+  )
+
+ggplot(stat_df, aes(
+    x = internal_industry,
+    y = avg_sf,
+    fill = transaction_type
+  )) +
+  geom_col(position = position_dodge(width = 0.9), width = 0.8) +
+  geom_errorbar(aes(ymin = avg_sf - se_sf, ymax = avg_sf + se_sf),
+                position = position_dodge(width = 0.9),
+                width = 0.2) +
+  geom_text(aes(label = round(avg_sf, 0)),
+            position = position_dodge(width = 0.9),
+            vjust = -0.5, size = 3) +
+  labs(
+    x    = "Industry",
+    y    = "Average Leased SF",
+    fill = "Transaction Type",
+    title = "Avg Leased SF by Industry & Transaction Type\n(with standard error bars)"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    plot.title      = element_text(face = "bold", size = 14)
+  ) +
+  coord_flip()
+```
+
+```{r}
+# Summarize over year × industry × transaction_type
+time_stat <- merged_df %>%
+  filter(internal_industry %in% top_10$internal_industry) %>%
+  group_by(internal_industry, transaction_type, year) %>%
+  summarize(
+    avg_sf = mean(leasedSF, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    internal_industry = fct_reorder(internal_industry, avg_sf, .fun = max)
+  )
+
+ggplot(time_stat, aes(
+    x = year,
+    y = avg_sf,
+    color = transaction_type
+  )) +
+  geom_line(size = 1) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ internal_industry, scales = "free_y", ncol = 2) +
+  labs(
+    title = "Average Leased SF Over Time by Transaction Type",
+    subtitle = "Top 10 Industries",
+    x = "Year",
+    y = "Avg Leased SF",
+    color = "Transaction Type"
+  ) +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(face = "bold", size = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position  = "bottom"
+  )
+```
+
